@@ -327,34 +327,50 @@ connectWS();
 if (typeof getIceServers === 'function') getIceServers();
 
 // ===== Send Files =====
-async function sendFiles(files) {
+// One file on the wire at a time, across ALL callers. The data channel is a
+// single ordered stream and the receiver assembles one file at a time, so two
+// overlapping sends (a second paste while the first is still going, a drop
+// during an upload…) interleave their chunks and the receiver loses a file.
+let _sendChain = Promise.resolve();
+function sendFiles(files, opts = {}) {
   if (!peerManager || peerManager.connectedCount === 0) {
     showToast('尚未連線，無法傳送', 'error');
-    return;
+    return Promise.resolve();
   }
-  // Snapshot now (the <input> may be cleared right after this call) and send
-  // files ONE AT A TIME. Sending concurrently interleaves chunks on the single
-  // data channel and corrupts the receiver (which assembles one file at a time).
-  const list = Array.from(files);
-  _activeTransfers++; // suppress ad pops until the whole batch finishes
-  try {
-    for (const file of list) {
-      const itemId = 'send-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
-      addTransferItem(itemId, file.name, file.size);
-      try {
-        await peerManager.sendFileToAll(file, (loaded, total) => {
-          updateTransferProgress(itemId, loaded, total);
-        });
-        markTransferDone(itemId);
-        showToast(`${file.name} 傳送完成`, 'success');
-      } catch (e) {
-        showToast(`${file.name} 傳送失敗`, 'error');
+  // Snapshot now (the <input> may be cleared right after this call) and list
+  // every file in the log immediately, so a queued file is visibly waiting.
+  const jobs = Array.from(files).map((file) => {
+    const itemId = 'send-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+    // Pasted images get a thumbnail in the log: the user never saw the
+    // clipboard's content, so this is the only confirmation of WHAT was sent.
+    const thumb = (opts.preview && file.type && file.type.startsWith('image/')) ? URL.createObjectURL(file) : null;
+    addTransferItem(itemId, file.name, file.size, thumb, '等待中');
+    return { file, itemId };
+  });
+  _activeTransfers++; // suppress ad pops until this batch finishes
+  const run = async () => {
+    try {
+      for (const { file, itemId } of jobs) {
+        setTransferStatus(itemId, '傳送中');
+        try {
+          const ok = await peerManager.sendFileToAll(file, (loaded, total) => {
+            updateTransferProgress(itemId, loaded, total);
+          });
+          if (!ok) throw new Error('no connected peer'); // peer left while this file was queued
+          markTransferDone(itemId);
+          showToast(`${file.name} 傳送完成`, 'success');
+        } catch (e) {
+          markTransferFailed(itemId);
+          showToast(`${file.name} 傳送失敗`, 'error');
+        }
       }
+    } finally {
+      _activeTransfers = Math.max(0, _activeTransfers - 1);
     }
-  } finally {
-    _activeTransfers = Math.max(0, _activeTransfers - 1);
-  }
-  showAd(); // ad once, after the batch finishes (never mid-transfer)
+    showAd(); // ad once, after the batch finishes (never mid-transfer)
+  };
+  _sendChain = _sendChain.then(run, run);
+  return _sendChain;
 }
 
 inputFile.addEventListener('change', (e) => { if (e.target.files.length) { sendFiles(e.target.files); e.target.value = ''; } });
@@ -365,6 +381,119 @@ inputGallery.addEventListener('change', (e) => { if (e.target.files.length) { se
 dropZoneFile.addEventListener('dragover', (e) => { e.preventDefault(); dropZoneFile.classList.add('dragover'); });
 dropZoneFile.addEventListener('dragleave', () => { dropZoneFile.classList.remove('dragover'); });
 dropZoneFile.addEventListener('drop', (e) => { e.preventDefault(); dropZoneFile.classList.remove('dragover'); if (e.dataTransfer.files.length) sendFiles(e.dataTransfer.files); });
+
+// ===== Paste a screenshot / drop anywhere =====
+// Desktop flow: take a screenshot (Win+Shift+S, PrtSc, macOS Ctrl+Shift+Cmd+4…)
+// → it lands in the clipboard → Ctrl+V anywhere on this page sends it.
+let _lastPasteStamp = '', _pasteStampCount = 0;
+function clipboardImageName(mime) {
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/bmp': 'bmp' })[mime] || 'png';
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  // Two pastes in the same second must not share a name (the receiver keys
+  // in-progress files by name).
+  if (stamp === _lastPasteStamp) _pasteStampCount++; else { _lastPasteStamp = stamp; _pasteStampCount = 0; }
+  return `截圖_${stamp}${_pasteStampCount ? '-' + (_pasteStampCount + 1) : ''}.${ext}`;
+}
+// Browsers hand clipboard bitmaps over as a nameless-looking "image.png".
+function isGenericClipboardImage(f) {
+  return !!f && !!f.type && f.type.startsWith('image/') && (!f.name || /^image\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name));
+}
+function filesFromDataTransfer(dt) {
+  const out = [];
+  if (!dt) return out;
+  if (dt.items && dt.items.length) {
+    for (const it of dt.items) {
+      if (it.kind === 'file') { const f = it.getAsFile(); if (f) out.push(f); }
+    }
+  }
+  if (!out.length && dt.files && dt.files.length) out.push(...dt.files);
+  return out;
+}
+// Give clipboard bitmaps a readable, unique name; real files keep their own.
+function sendPastedFiles(files) {
+  const list = files.map((f) => isGenericClipboardImage(f)
+    ? new File([f], clipboardImageName(f.type), { type: f.type, lastModified: Date.now() })
+    : f);
+  if (!peerManager || peerManager.connectedCount === 0) {
+    showToast('尚未連線，連上另一台裝置後再貼一次', 'error');
+    return;
+  }
+  const images = list.filter((f) => f.type && f.type.startsWith('image/')).length;
+  showToast(images === list.length ? `已貼上 ${list.length} 張圖片，傳送中…` : `已貼上 ${list.length} 個檔案，傳送中…`);
+  sendFiles(list, { preview: true });
+}
+
+document.addEventListener('paste', (e) => {
+  const dt = e.clipboardData;
+  const files = filesFromDataTransfer(dt);
+  if (!files.length) return; // plain text etc. → normal paste
+  // Text copied from Excel / Word also carries a bitmap of itself. A real
+  // screenshot (or "Copy image") has no text/plain, so text + only generic
+  // bitmaps = the user is pasting text: leave it to the browser.
+  if (dt.getData('text/plain') && files.every(isGenericClipboardImage)) return;
+  e.preventDefault();
+  sendPastedFiles(files);
+});
+
+// Whole-page drop. Before this, a file dropped outside the drop zone made the
+// browser OPEN it — navigating away from the room and dropping the connection.
+function dragHasFiles(e) {
+  return !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+}
+let _dragDepth = 0;
+document.addEventListener('dragenter', (e) => {
+  if (!dragHasFiles(e)) return;
+  _dragDepth++;
+  document.body.classList.add('dragging-files');
+});
+document.addEventListener('dragleave', (e) => {
+  if (!dragHasFiles(e)) return;
+  _dragDepth = Math.max(0, _dragDepth - 1);
+  if (!_dragDepth) document.body.classList.remove('dragging-files');
+});
+document.addEventListener('dragover', (e) => { if (dragHasFiles(e)) e.preventDefault(); });
+document.addEventListener('drop', (e) => {
+  _dragDepth = 0;
+  document.body.classList.remove('dragging-files');
+  if (e.defaultPrevented) return; // the file drop zone already took it
+  if (!dragHasFiles(e)) return;
+  e.preventDefault();
+  const files = filesFromDataTransfer(e.dataTransfer);
+  if (files.length) sendFiles(files);
+});
+
+// "貼上剪貼簿的圖片" button: same result as Ctrl+V, for people who prefer a
+// click (and for phones). Needs the async Clipboard API; hidden where missing.
+const btnPasteImage = document.getElementById('btn-paste-image');
+if (btnPasteImage) {
+  if (!(navigator.clipboard && navigator.clipboard.read)) {
+    btnPasteImage.classList.add('hidden');
+  } else {
+    btnPasteImage.addEventListener('click', async () => {
+      if (!peerManager || peerManager.connectedCount === 0) { showToast('尚未連線，無法傳送', 'error'); return; }
+      let items;
+      try {
+        items = await navigator.clipboard.read();
+      } catch (e) {
+        showToast('瀏覽器不允許讀取剪貼簿，請直接按 Ctrl+V 貼上', 'error');
+        return;
+      }
+      const files = [];
+      for (const item of items) {
+        const type = item.types.find((t) => t.startsWith('image/'));
+        if (!type) continue;
+        try {
+          const blob = await item.getType(type);
+          files.push(new File([blob], '', { type })); // nameless → sendPastedFiles names it
+        } catch (e) { /* skip unreadable item */ }
+      }
+      if (!files.length) { showToast('剪貼簿裡沒有圖片，請先截圖或複製圖片', 'error'); return; }
+      sendPastedFiles(files);
+    });
+  }
+}
 
 // Send Text
 btnSendText.addEventListener('click', () => {
@@ -402,7 +531,7 @@ function getFileIcon(name) {
   return icons[ext] || '\u{1F4CE}';
 }
 
-function addTransferItem(id, name, size) {
+function addTransferItem(id, name, size, thumbUrl, statusText = '傳送中') {
   const div = document.createElement('div');
   div.className = 'transfer-item';
   div.id = id;
@@ -411,9 +540,19 @@ function addTransferItem(id, name, size) {
     <div class="transfer-info">
       <div class="transfer-name">${escapeHtml(name)}</div>
       <div class="transfer-meta"><span>${formatSize(size)}</span></div>
-      <div class="transfer-progress"><div class="transfer-progress-bar" style="width:0%"></div></div>
+      <div class="transfer-progress"><div class="transfer-progress-bar"></div></div>
     </div>
-    <span class="transfer-status sending">傳送中</span>`;
+    <span class="transfer-status sending"></span>`;
+  div.querySelector('.transfer-status').textContent = statusText;
+  if (thumbUrl) {
+    // Built with the DOM (not an inline style / innerHTML attribute) so the
+    // page's strict CSP has nothing to block.
+    const img = document.createElement('img');
+    img.className = 'transfer-thumb';
+    img.alt = '';
+    img.src = thumbUrl;
+    div.querySelector('.transfer-icon').replaceWith(img);
+  }
   transferItems.prepend(div);
 }
 
@@ -423,6 +562,19 @@ function updateTransferProgress(id, loaded, total) {
   const pct = Math.round((loaded / total) * 100);
   item.querySelector('.transfer-progress-bar').style.width = pct + '%';
   item.querySelector('.transfer-status').textContent = pct + '%';
+}
+
+function setTransferStatus(id, text) {
+  const item = document.getElementById(id);
+  if (item) item.querySelector('.transfer-status').textContent = text;
+}
+
+function markTransferFailed(id) {
+  const item = document.getElementById(id);
+  if (!item) return;
+  const s = item.querySelector('.transfer-status');
+  s.textContent = '失敗';
+  s.className = 'transfer-status failed';
 }
 
 function markTransferDone(id) {

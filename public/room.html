@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#6C5CE7">
   <title>CrossDrop - 傳輸中</title>
-  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/style.css?v=3">
 </head>
 <body>
   <div class="container">
@@ -79,6 +79,17 @@
             <input type="file" id="input-gallery" accept="image/*,video/*" multiple>
           </label>
         </div>
+
+        <!-- Screenshot → paste: Ctrl+V anywhere on this page sends the image straight away -->
+        <div class="paste-zone" id="paste-zone">
+          <div class="paste-zone-icon">&#x1F4CB;</div>
+          <div class="paste-zone-text paste-hint-desktop">
+            電腦截圖後，在這個頁面按 <kbd>Ctrl</kbd> + <kbd>V</kbd> 就會<strong>直接傳送</strong><br>
+            <span class="paste-zone-sub">Mac 按 &#x2318; + V；也可以把圖片拖進這個頁面</span>
+          </div>
+          <div class="paste-zone-text paste-hint-touch">複製圖片後，按下面的按鈕就會<strong>直接傳送</strong></div>
+          <button type="button" class="btn btn-secondary btn-small" id="btn-paste-image">貼上剪貼簿的圖片</button>
+        </div>
       </div>
     </div>
 
@@ -126,7 +137,7 @@
   </div>
 
   <script src="/js/qrcode-mini.js?v=2"></script>
-  <script src="/js/webrtc.js?v=2"></script>
-  <script src="/js/ui.js?v=2"></script>
+  <script src="/js/webrtc.js?v=3"></script>
+  <script src="/js/ui.js?v=3"></script>
 </body>
 </html>

@@ -549,6 +549,7 @@ h1 {
 }
 
 .transfer-progress-bar {
+  width: 0;
   height: 100%;
   background: linear-gradient(90deg, var(--primary), var(--accent));
   border-radius: 2px;
@@ -567,6 +568,10 @@ h1 {
 
 .transfer-status.sending {
   color: var(--primary-light);
+}
+
+.transfer-status.failed {
+  color: var(--danger);
 }
 
 /* Received items */
@@ -828,4 +833,58 @@ h1 {
   color: var(--warning);
   line-height: 1.5;
   margin: -4px 0 10px;
+}
+
+/* ========== PASTE A SCREENSHOT (photo tab) ========== */
+.paste-zone {
+  margin-top: 12px;
+  border: 2px dashed var(--border);
+  border-radius: var(--radius);
+  padding: 20px 16px;
+  text-align: center;
+  transition: border-color 0.2s, background 0.2s;
+}
+.paste-zone-icon { font-size: 32px; margin-bottom: 8px; }
+.paste-zone-text {
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.7;
+  margin-bottom: 12px;
+}
+.paste-zone-text strong { color: var(--primary-light); }
+.paste-zone-sub { font-size: 12px; }
+.paste-zone kbd {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+}
+/* Keyboard hint on mouse/keyboard devices, button-only wording on touch */
+.paste-hint-touch { display: none; }
+@media (hover: none), (pointer: coarse) {
+  .paste-hint-desktop { display: none; }
+  .paste-hint-touch { display: block; }
+}
+/* A file is being dragged over the page: every zone shows it will take it */
+body.dragging-files .paste-zone,
+body.dragging-files .drop-zone {
+  border-color: var(--primary);
+  background: rgba(108, 92, 231, 0.08);
+}
+
+/* Thumbnail of a pasted image in the transfer log */
+.transfer-thumb {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
 }

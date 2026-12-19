@@ -129,6 +129,7 @@ class SinglePeer {
           this.onData({ type: 'file-start', name: msg.name, size: msg.size, mimeType: msg.mimeType, from: this.remotePeerId });
           break;
         case 'file-end':
+          if (!this._recvMeta) break; // stray end with no file in progress: nothing to assemble
           const blob = new Blob(this._recvChunks, { type: this._recvMeta.mimeType });
           this.onData({ type: 'file-complete', name: this._recvMeta.name, size: this._recvMeta.size, mimeType: this._recvMeta.mimeType, blob, from: this.remotePeerId });
           this._recvMeta = null;
